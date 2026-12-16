@@ -579,8 +579,29 @@ namespace LabelPrinterApp
         public string SN = "";
         public string MAC = "";
         public string STBID = "";
+        public string DeviceKind = "";   // ONU / STB / ROUTER；旧记录可为空
+        public string CodeType = "";     // 第二码类型：SN / STBID / Serial No. / CUEI / 设备标识
         public string RawQR = "";
         public DateTime? PrintTime;
+
+        public bool IsRouterKind
+        {
+            get
+            {
+                return string.Equals((DeviceKind ?? "").Trim(), "ROUTER", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals((Type ?? "").Trim(), "路由器", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        public bool IsStbKind
+        {
+            get
+            {
+                return string.Equals((DeviceKind ?? "").Trim(), "STB", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals((Type ?? "").Trim(), "机顶盒", StringComparison.OrdinalIgnoreCase)
+                    || (string.IsNullOrWhiteSpace(SN) && !string.IsNullOrWhiteSpace(STBID));
+            }
+        }
     }
 
     internal class QRParser
@@ -874,7 +895,11 @@ namespace LabelPrinterApp
             {
                 case "model_text": return "型号：" + (placeholder && string.IsNullOrEmpty(r.Model) ? "请填写型号" : r.Model);
                 case "type_text": return "类型：" + (placeholder && string.IsNullOrEmpty(r.Type) ? "请选择类型" : r.Type);
-                case "sn_text": return "SN：" + (placeholder && string.IsNullOrEmpty(r.SN) ? "SN12345678901" : r.SN);
+                case "sn_text":
+                    if (r != null && r.IsRouterKind && string.IsNullOrEmpty(r.SN)) return "";
+                    string snPrefix = (r != null && r.IsRouterKind && !string.IsNullOrWhiteSpace(r.CodeType))
+                        ? r.CodeType.Trim() : "SN";
+                    return snPrefix + "：" + (placeholder && string.IsNullOrEmpty(r.SN) ? "SN12345678901" : r.SN);
                 case "stbid_text":
                     if (placeholder && string.IsNullOrEmpty(r.STBID) &&
                         string.Equals((r.Type ?? "").Trim(), "机顶盒", StringComparison.OrdinalIgnoreCase))
@@ -1084,7 +1109,9 @@ namespace LabelPrinterApp
                         bool pendingStbId = it.Id == "stbid_barcode" && string.IsNullOrEmpty(data) &&
                                             string.Equals((r.Type ?? "").Trim(), "机顶盒", StringComparison.OrdinalIgnoreCase);
                         if (pendingStbId) continue;
-                        if (placeholder && string.IsNullOrEmpty(data)) data = PlaceholderBarcode(it);
+                        if (placeholder && string.IsNullOrEmpty(data)
+                            && !(r.IsRouterKind && it.Id == "sn_barcode"))
+                            data = PlaceholderBarcode(it);
                         if (string.IsNullOrEmpty(data)) continue;
                         int maxW = wPx - MmToPx(4, dpi) * 2;
                         if (it.MaxWidthMm > 0)
@@ -1337,6 +1364,8 @@ namespace LabelPrinterApp
                     DateTime pt;
                     if (DateTime.TryParse(f[6], out pt)) r.PrintTime = pt;
                     if (f.Length > 7) r.STBID = f[7];
+                    if (f.Length > 8) r.DeviceKind = f[8];
+                    if (f.Length > 9) r.CodeType = f[9];
                     list.Add(r);
                 }
                 catch { }
@@ -1371,6 +1400,8 @@ namespace LabelPrinterApp
                     DateTime pt;
                     if (DateTime.TryParse(f[6], out pt)) r.PrintTime = pt;
                     if (f.Length > 7) r.STBID = f[7];
+                    if (f.Length > 8) r.DeviceKind = f[8];
+                    if (f.Length > 9) r.CodeType = f[9];
                     list.Add(r);
                 }
                 catch { }
@@ -1411,14 +1442,14 @@ namespace LabelPrinterApp
             try
             {
                 var sb = new StringBuilder();
-                sb.AppendLine("时间,型号,类型,SN,MAC,二维码内容,打印时间,STBID");
+                sb.AppendLine("时间,型号,类型,SN,MAC,二维码内容,打印时间,STBID,设备类型,第二码类型");
                 foreach (var r in list)
                 {
                     sb.AppendLine(Escape(r.Time.ToString("yyyy-MM-dd HH:mm:ss")) + "," +
                                   Escape(r.Model) + "," + Escape(r.Type) + "," + Escape(r.SN) + "," +
                                   Escape(r.MAC) + "," + Escape(r.RawQR) + "," +
                                   Escape(r.PrintTime.HasValue ? r.PrintTime.Value.ToString("yyyy-MM-dd HH:mm:ss") : "") + "," +
-                                  Escape(r.STBID));
+                                  Escape(r.STBID) + "," + Escape(r.DeviceKind) + "," + Escape(r.CodeType));
                 }
                 File.WriteAllText(_path, sb.ToString(), new UTF8Encoding(true));
             }
@@ -1464,7 +1495,7 @@ namespace LabelPrinterApp
 
     internal static class Updater
     {
-        public const string AppVersion = "2.3.26";
+        public const string AppVersion = "2.3.27";
         public enum UpdateCheckResult { Error, NoUpdate, UpdateAvailable }
 
         public static int CompareVersion(string a, string b)
@@ -2561,8 +2592,11 @@ namespace LabelPrinterApp
                 try { File.WriteAllText(_cmdFile, "", new UTF8Encoding(false)); } catch { }   // 清掉旧命令
                 var psi = new ProcessStartInfo();
                 psi.FileName = py;
+                string kindArg = string.Equals(deviceKind, "stb", StringComparison.OrdinalIgnoreCase)
+                    ? "stb"
+                    : (string.Equals(deviceKind, "router", StringComparison.OrdinalIgnoreCase) ? "router" : "onu");
                 psi.Arguments = "-u \"" + _script + "\" --template \"" + template + "\""
-                             + " --device-kind " + (string.Equals(deviceKind, "stb", StringComparison.OrdinalIgnoreCase) ? "stb" : "onu")
+                             + " --device-kind " + kindArg
                              + " --control \"" + _cmdFile + "\""
                              + " --start-paused"
                              + " --parent-pid " + Process.GetCurrentProcess().Id.ToString()
@@ -2689,7 +2723,11 @@ namespace LabelPrinterApp
         private Button btnResetLayout;
         private RoundedButton _btnScanStart, _btnScanStop;
         private ComboBox _cmbDeviceKind, _cmbMode;
-        private bool _deviceKindStb;
+        private enum InputDeviceKind { Onu, Stb, Router }
+        private InputDeviceKind _deviceInputKind = InputDeviceKind.Onu;
+        private bool _deviceKindStb { get { return _deviceInputKind == InputDeviceKind.Stb; } }
+        private bool _deviceKindRouter { get { return _deviceInputKind == InputDeviceKind.Router; } }
+        private string _routerCodeType = "SN";
         private bool _suppressDeviceKindChange;
         private bool _suppressModeChange;
         private int _onuModeIndex;
@@ -2741,6 +2779,9 @@ namespace LabelPrinterApp
         private static string AutoPrintKey(DeviceRecord rec)
         {
             if (rec == null) return "";
+            if (IsRouterRecord(rec))
+                return "ROUTER|" + (rec.SN ?? "").Trim().ToUpperInvariant()
+                     + "|" + (rec.MAC ?? "").Trim().ToUpperInvariant();
             if (IsStbRecord(rec))
                 return "STB|" + (rec.STBID ?? "").Trim().ToUpperInvariant()
                      + "|" + (rec.MAC ?? "").Trim().ToUpperInvariant();
@@ -2815,6 +2856,13 @@ namespace LabelPrinterApp
                     if (txtModel != null) txtModel.Text = "";
                     if (txtType != null) txtType.Text = "机顶盒";
                 }
+                else if (_deviceKindRouter)
+                {
+                    if (txtModel != null) txtModel.Text = "";
+                    if (txtType != null) txtType.Text = "路由器";
+                    _routerCodeType = "SN";
+                    if (chkSN != null) chkSN.Checked = true;
+                }
                 else if (!_fixedModel && !IsModelTypeLocked)
                 {
                     if (txtModel != null) txtModel.Text = "";
@@ -2841,7 +2889,12 @@ namespace LabelPrinterApp
 
         private static bool IsStbRecord(DeviceRecord rec)
         {
-            return rec != null && string.Equals((rec.Type ?? "").Trim(), "机顶盒", StringComparison.OrdinalIgnoreCase);
+            return rec != null && !rec.IsRouterKind && rec.IsStbKind;
+        }
+
+        private static bool IsRouterRecord(DeviceRecord rec)
+        {
+            return rec != null && rec.IsRouterKind;
         }
 
         private List<LayoutItem> LayoutForRecord(DeviceRecord rec)
@@ -2854,6 +2907,7 @@ namespace LabelPrinterApp
         private void ResetScanStateForMode()
         {
             if (_deviceKindStb) _scanState = ScanState.AwaitSTBID;
+            else if (_deviceKindRouter) _scanState = ScanState.AwaitRouter;
             else _scanState = _fixedModel ? ScanState.AwaitSN : ScanState.AwaitQR;
         }
 
@@ -2880,6 +2934,104 @@ namespace LabelPrinterApp
         /// 缺字段时查 NAS 入库/检测数据。入库优先，检测兜底。
         /// SN 命中时补/校正 MAC，MAC 命中时补/校正 SN；型号、类型只补空值。
         /// </summary>
+        private static string RouterNorm(string s)
+        {
+            var sb = new StringBuilder();
+            foreach (char c in (s ?? "").ToUpperInvariant())
+                if (char.IsLetterOrDigit(c)) sb.Append(c);
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// 路由器查表：按 MAC 或第二码命中后，以入库资料为准补齐 MAC、第二码、型号和类型。
+        /// 第二码类型可为 SN / Serial No. / S/N / CUEI / 设备标识；MAC-only 记录不虚构第二码。
+        /// </summary>
+        private ShellApp.ExternalDeviceHit FillRouterFromExternalTables(bool reportMissing, bool fromCamera, out bool changed)
+        {
+            changed = false;
+            string sn = (txtSN.Text ?? "").Trim();
+            string mac = (txtMAC.Text ?? "").Trim();
+            if (sn.Length == 0 && mac.Length == 0) return null;
+            ShellApp.ExternalDeviceHit hit = null;
+            try { hit = ShellApp.ExternalDeviceLookup.FindRouter(sn, mac); } catch { }
+            if (hit == null)
+            {
+                if (reportMissing)
+                {
+                    string msg = "无此路由器入库资料" + (sn.Length > 0 || mac.Length > 0
+                        ? "（" + (mac.Length > 0 ? "MAC=" + mac : "") +
+                          (sn.Length > 0 && mac.Length > 0 ? "，" : "") +
+                          (sn.Length > 0 ? "第二码=" + sn : "") + "）" : "");
+                    SetStatus(msg, Color.Red);
+                    ShellApp.AppLog.Write("路由器", msg);
+                    try { Notify(msg, Color.Red, fromCamera); } catch { }
+                }
+                return null;
+            }
+
+            string hMac = (hit.Mac ?? "").Trim();
+            string hCode = (hit.RouterCode ?? "").Trim();
+            string hType = string.IsNullOrWhiteSpace(hit.RouterCodeType) ? "SN" : hit.RouterCodeType.Trim();
+            bool matchedMac = string.Equals(hit.MatchedBy, "MAC", StringComparison.OrdinalIgnoreCase);
+            string oldSn = sn, oldMac = mac;
+            string oldModel = (txtModel.Text ?? "").Trim();
+            string oldType = (txtType.Text ?? "").Trim();
+
+            if (matchedMac)
+            {
+                if (hMac.Length > 0 && !string.Equals(mac, hMac, StringComparison.OrdinalIgnoreCase))
+                {
+                    txtMAC.Text = hMac;
+                    _macDirty = true;
+                }
+                if (hCode.Length > 0)
+                {
+                    txtSN.Text = hCode;
+                    _routerCodeType = hType;
+                }
+                else if (RouterNorm(sn).Length > 0 &&
+                         string.Equals(RouterNorm(sn), RouterNorm(hMac), StringComparison.OrdinalIgnoreCase))
+                {
+                    // 入库里 SN 与 MAC 是同一个码（无独立第二码）：只留 MAC，不重复打印。
+                    txtSN.Text = "";
+                }
+            }
+            else
+            {
+                if (hCode.Length > 0 && !string.Equals(sn, hCode, StringComparison.OrdinalIgnoreCase))
+                    txtSN.Text = hCode;
+                if (hCode.Length > 0) _routerCodeType = hType;
+                if (hMac.Length > 0 && !string.Equals(mac, hMac, StringComparison.OrdinalIgnoreCase))
+                {
+                    txtMAC.Text = hMac;
+                    _macDirty = true;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(hit.Model))
+                txtModel.Text = hit.Model.Trim();
+            txtType.Text = "路由器";
+            if (chkSN != null && !string.Equals(oldSn, (txtSN.Text ?? "").Trim(), StringComparison.Ordinal))
+                chkSN.Checked = !string.IsNullOrWhiteSpace(txtSN.Text);
+            if (matchedMac && hCode.Length == 0 && string.IsNullOrWhiteSpace(txtSN.Text) && chkSN != null)
+                chkSN.Checked = false;
+
+            changed = !string.Equals(oldSn, (txtSN.Text ?? "").Trim(), StringComparison.Ordinal)
+                   || !string.Equals(oldMac, (txtMAC.Text ?? "").Trim(), StringComparison.Ordinal)
+                   || !string.Equals(oldModel, (txtModel.Text ?? "").Trim(), StringComparison.Ordinal)
+                   || !string.Equals(oldType, (txtType.Text ?? "").Trim(), StringComparison.Ordinal);
+            if (changed)
+            {
+                string msg = "路由器已从" + hit.Source + "匹配：型号=" + (hit.Model ?? "-")
+                           + "，类型=路由器，MAC=" + (hMac.Length > 0 ? hMac : "-")
+                           + "，第二码=" + (hCode.Length > 0 ? (hType + ":" + hCode) : "（无，按仅 MAC）");
+                SetStatus(msg, Color.SeaGreen);
+                ShellApp.AppLog.Write("路由器", msg + "；匹配=" + hit.MatchedBy);
+                UpdatePreview();
+            }
+            return hit;
+        }
+
         private bool FillMissingFromExternalTables(string reason)
         {
             if (_externalFilling) return false;
@@ -2889,6 +3041,14 @@ namespace LabelPrinterApp
                 string sn = (txtSN.Text ?? "").Trim();
                 string mac = (txtMAC.Text ?? "").Trim();
                 string stbId = (txtSTBID.Text ?? "").Trim();
+
+                // 路由器：MAC 或第二码任意一项立即查“路由器”专用索引。
+                if (_deviceKindRouter)
+                {
+                    bool routerChanged;
+                    FillRouterFromExternalTables(false, false, out routerChanged);
+                    return routerChanged;
+                }
 
                 // 机顶盒：STBID / MAC 任意一项即可查表，立即补齐另一项和型号。
                 if (_deviceKindStb)
@@ -3025,6 +3185,26 @@ namespace LabelPrinterApp
             try
             {
                 if (_externalFilling || _printInProgress || _fieldEventDepth > 0) return;
+                if (_deviceKindRouter)
+                {
+                    // 路由器必须查入库/检测补型号和第二码，不做 1.5 秒等待。
+                    StopExternalLookupDelay();
+                    if (string.IsNullOrWhiteSpace(txtSN.Text) && string.IsNullOrWhiteSpace(txtMAC.Text)) return;
+                    FillMissingFromExternalTables(reason);
+                    if (string.IsNullOrEmpty(ValidateForPrint()))
+                    {
+                        if (chkAuto != null && chkAuto.Checked)
+                        {
+                            SetStatus("路由器资料已补齐，正在打印…", Color.SeaGreen);
+                            SaveAndPrint(true);
+                        }
+                        else
+                        {
+                            SetStatus("路由器资料已齐全，可直接打印当前设备", Color.SeaGreen);
+                        }
+                    }
+                    return;
+                }
                 if (_deviceKindStb)
                 {
                     // 机顶盒必须依赖入库/检测补全，不做 1.5 秒等待。
@@ -3112,7 +3292,7 @@ namespace LabelPrinterApp
             catch { }
         }
 
-        private enum ScanState { AwaitQR, AwaitSN, AwaitSTBID, AwaitMAC }
+        private enum ScanState { AwaitQR, AwaitSN, AwaitSTBID, AwaitMAC, AwaitRouter }
         private ScanState _scanState = ScanState.AwaitQR;
         private bool _fixedModel;
         private string _lastRawQR = "";
@@ -3897,8 +4077,8 @@ namespace LabelPrinterApp
 
             var kindRow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, Margin = Padding.Empty, Padding = Padding.Empty };
             kindRow.Controls.Add(new Label { Text = "录入类型：", AutoSize = true, Margin = new Padding(0, 4, 6, 0) });
-            _cmbDeviceKind = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 125, Margin = new Padding(0, 2, 0, 6) };
-            _cmbDeviceKind.Items.AddRange(new object[] { "ONU 光猫设备", "机顶盒" });
+            _cmbDeviceKind = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150, Margin = new Padding(0, 2, 0, 6) };
+            _cmbDeviceKind.Items.AddRange(new object[] { "ONU 光猫设备", "机顶盒", "路由器" });
             _cmbDeviceKind.SelectedIndex = 0;
             kindRow.Controls.Add(_cmbDeviceKind);
             t.Controls.Add(kindRow, 0, 0); t.SetColumnSpan(kindRow, 2);
@@ -3906,13 +4086,13 @@ namespace LabelPrinterApp
             var modeRow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, Margin = Padding.Empty, Padding = Padding.Empty };
             modeRow.Controls.Add(new Label { Text = "录入方式：", AutoSize = true, Margin = new Padding(0, 4, 6, 0) });
             _cmbMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 125, Margin = new Padding(0, 2, 0, 6) };
-            _cmbMode.Items.AddRange(new object[] { "二维码模式", "固定型号模式", "MAC 单码模式" });
+            _cmbMode.Items.AddRange(new object[] { "二维码模式", "固定型号模式", "MAC 单码模式", "路由器自动模式" });
             _cmbMode.SelectedIndexChanged += (s, e) =>
             {
                 if (_suppressModeChange) return;
                 int idx = _cmbMode.SelectedIndex;
                 if (idx >= 0 && idx <= 1) _onuModeIndex = idx;
-                if (!_deviceKindStb && idx >= 0 && idx <= 1) SetMode(idx == 1);
+                if (!_deviceKindStb && !_deviceKindRouter && idx >= 0 && idx <= 1) SetMode(idx == 1);
             };
             modeRow.Controls.Add(_cmbMode);
             t.Controls.Add(modeRow, 0, 1); t.SetColumnSpan(modeRow, 2);
@@ -4056,7 +4236,7 @@ namespace LabelPrinterApp
             g.Controls.Add(t);
             _cmbDeviceKind.SelectedIndexChanged += (s, e) =>
             {
-                if (!_suppressDeviceKindChange) SetDeviceKind(_cmbDeviceKind.SelectedIndex == 1);
+                if (!_suppressDeviceKindChange) SetDeviceKind(_cmbDeviceKind == null ? 0 : _cmbDeviceKind.SelectedIndex);
             };
             _cmbMode.SelectedIndex = 0;
             return g;
@@ -4530,9 +4710,15 @@ namespace LabelPrinterApp
 
         internal void TestSetDeviceKind(bool stb)
         {
-            try { _suppressDeviceKindChange = true; if (_cmbDeviceKind != null) _cmbDeviceKind.SelectedIndex = stb ? 1 : 0; } catch { }
+            TestSetDeviceKindIndex(stb ? 1 : 0);
+        }
+
+        internal void TestSetDeviceKindIndex(int index)
+        {
+            index = Math.Max(0, Math.Min(2, index));
+            try { _suppressDeviceKindChange = true; if (_cmbDeviceKind != null) _cmbDeviceKind.SelectedIndex = index; } catch { }
             finally { _suppressDeviceKindChange = false; }
-            SetDeviceKind(stb);
+            SetDeviceKind(index);
         }
 
         internal void TestSetAuto(bool on)
@@ -4546,6 +4732,48 @@ namespace LabelPrinterApp
             {
                 ScanFeed r = ProcessScanText(input, true);
                 return r + " | " + TestStbState();
+            }
+            catch (Exception ex) { return "ERR " + ex.Message; }
+        }
+
+        internal string TestRouterScan(string input)
+        {
+            try
+            {
+                ScanFeed r = ProcessScanText(input, true);
+                return r + " | " + TestRouterState();
+            }
+            catch (Exception ex) { return "ERR " + ex.Message; }
+        }
+
+        internal string TestRouterState()
+        {
+            try
+            {
+                var rec = CurrentRecord();
+                return "类型选择=" + (_cmbDeviceKind == null ? "-" : _cmbDeviceKind.Text)
+                     + " | 录入方式=" + (_cmbMode == null ? "-" : _cmbMode.Text)
+                     + " | 型号=" + (txtModel.Text ?? "").Trim()
+                     + " | 类型=" + (txtType.Text ?? "").Trim()
+                     + " | SN=" + (txtSN.Text ?? "").Trim()
+                     + " | MAC=" + (txtMAC.Text ?? "").Trim()
+                     + " | 第二码类型=" + _routerCodeType
+                     + " | 记录类型=" + rec.DeviceKind
+                     + " | SN勾选=" + (chkSN != null && chkSN.Checked)
+                     + " | 校验=" + (ValidateForPrint() ?? "通过")
+                     + " | 状态=" + TestStatusText();
+            }
+            catch (Exception ex) { return "ERR " + ex.Message; }
+        }
+
+        internal string TestSaveRouterHistory()
+        {
+            try
+            {
+                var rec = CurrentRecord();
+                AddRecord(rec);
+                string path = Path.Combine(_dataDir, "历史记录_" + rec.Time.ToString("yyyy-MM-dd") + ".csv");
+                return File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : "";
             }
             catch (Exception ex) { return "ERR " + ex.Message; }
         }
@@ -4714,13 +4942,14 @@ namespace LabelPrinterApp
             get
             {
                 if (_deviceKindStb) return "{stbid}\\n{mac}\\n";
+                if (_deviceKindRouter) return "{sn}\\n{mac}\\n";
                 return _fixedModel ? "{sn}\\t{mac}\\n" : "{qr}\\n{mac}\\n";
             }
         }
 
         internal string CompanionDeviceKind
         {
-            get { return _deviceKindStb ? "stb" : "onu"; }
+            get { return _deviceKindStb ? "stb" : (_deviceKindRouter ? "router" : "onu"); }
         }
 
         // ============ 自动把输入法切成英文（防止模拟按键被中文输入法吃掉）============
@@ -4858,17 +5087,20 @@ namespace LabelPrinterApp
                     EnsureCompanion();
                     if (!_companion.Running) { UpdateScannerUi(); return; }
                 }
-                _companion.Send("mode=" + (_deviceKindStb ? "stb" : (_fixedModel ? "fixed" : "qr")));   // 模式跟界面上的选择走
+                _companion.Send("mode=" + (_deviceKindStb ? "stb"
+                    : (_deviceKindRouter ? "router" : (_fixedModel ? "fixed" : "qr"))));   // 模式跟界面上的选择走
                 if (!_compStarted)
                 {
                     _companion.Send("resume");
                     _compStarted = true; _compPaused = false;
                     if (_grpScannerLog != null) _grpScannerLog.Visible = true;   // 点开始就把日志面板显示出来
                     SetStatus(_deviceKindStb
-                        ? "扫码伴侣已开始（机顶盒模式：只读 MAC）"
+                        ? "扫码伴侣已开始（机顶盒模式：只读 STBID/MAC）"
+                        : (_deviceKindRouter
+                            ? "扫码伴侣已开始（路由器模式：只读 MAC 和第二码）"
                         : (_fixedModel
                             ? "扫码伴侣已开始（固定型号模式：读 SN + MAC 条码）"
-                            : "扫码伴侣已开始（二维码模式：读二维码 + MAC 条码）"), Color.SeaGreen);
+                            : "扫码伴侣已开始（二维码模式：读二维码 + MAC 条码）")), Color.SeaGreen);
                 }
                 else if (_compPaused)
                 {
@@ -4988,6 +5220,11 @@ namespace LabelPrinterApp
                     if (string.IsNullOrWhiteSpace(txtSTBID.Text) || string.IsNullOrWhiteSpace(txtMAC.Text)
                         || string.IsNullOrWhiteSpace(txtType.Text)) return;
                 }
+                else if (_deviceKindRouter)
+                {
+                    if (string.IsNullOrWhiteSpace(txtMAC.Text) || string.IsNullOrWhiteSpace(txtModel.Text)) return;
+                    if (chkSN.Checked && string.IsNullOrWhiteSpace(txtSN.Text)) return;
+                }
                 else
                 {
                     if (string.IsNullOrWhiteSpace(txtSN.Text) || string.IsNullOrWhiteSpace(txtMAC.Text)) return;
@@ -5013,6 +5250,9 @@ namespace LabelPrinterApp
                 ScheduleExternalLookupIfNeeded("扫码输入完成");
                 if (_deviceKindStb && string.IsNullOrEmpty(ValidateForPrint())
                     && (!string.IsNullOrWhiteSpace(txtSTBID.Text) || !string.IsNullOrWhiteSpace(txtMAC.Text)))
+                    res = ScanFeed.Completed;
+                if (_deviceKindRouter && string.IsNullOrEmpty(ValidateForPrint())
+                    && !string.IsNullOrWhiteSpace(txtMAC.Text))
                     res = ScanFeed.Completed;
             }
             return res;
@@ -5171,6 +5411,177 @@ namespace LabelPrinterApp
             return ScanFeed.Completed;
         }
 
+        private static void ExtractRouterScanCode(string raw, out bool isMac, out string code, out string codeType)
+        {
+            isMac = false;
+            code = "";
+            codeType = "SN";
+            string s = (raw ?? "").Trim();
+            if (s.Length == 0) return;
+
+            var mm = System.Text.RegularExpressions.Regex.Match(
+                s, @"MAC(?:\s*地址)?\s*[:：=]?\s*((?:[0-9A-Fa-f]{2}[: \-]?){5}[0-9A-Fa-f]{2}|[0-9A-Fa-f]{12})",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (mm.Success)
+            {
+                string mc = QRParser.NormalizeMac(mm.Groups[1].Value);
+                if (!string.IsNullOrEmpty(mc))
+                {
+                    isMac = true;
+                    code = mc;
+                    codeType = "";
+                    return;
+                }
+            }
+
+            var lm = System.Text.RegularExpressions.Regex.Match(
+                s,
+                @"(CUEI|Serial\s*No\.?|S\s*/\s*N|设备标识|(?<![A-Za-z])SN(?![A-Za-z]))\s*[:：=]?\s*([0-9A-Za-z\-]{4,40})",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (lm.Success)
+            {
+                string label = (lm.Groups[1].Value ?? "").Trim();
+                string low = label.ToUpperInvariant();
+                if (low.Contains("CUEI")) codeType = "CUEI";
+                else if (low.StartsWith("SERIAL")) codeType = "Serial No.";
+                else if (low.StartsWith("S/N") || low.StartsWith("S / N")) codeType = "S/N";
+                else if (label.IndexOf("设备标识", StringComparison.Ordinal) >= 0) codeType = "设备标识";
+                else codeType = "SN";
+                code = (lm.Groups[2].Value ?? "").Trim().Replace(" ", "").ToUpperInvariant();
+                return;
+            }
+
+            string compact = s.Replace(" ", "");
+            bool looksMac = System.Text.RegularExpressions.Regex.IsMatch(
+                compact, @"^(?:[0-9A-Fa-f]{2}[:.\-]){5}[0-9A-Fa-f]{2}$")
+                || System.Text.RegularExpressions.Regex.IsMatch(
+                    compact, @"^[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}$")
+                || (System.Text.RegularExpressions.Regex.IsMatch(compact, @"^[0-9A-Fa-f]{12}$")
+                    && System.Text.RegularExpressions.Regex.IsMatch(compact, @"[A-Fa-f]"));
+            if (looksMac)
+            {
+                string mc = QRParser.NormalizeMac(compact);
+                if (!string.IsNullOrEmpty(mc))
+                {
+                    isMac = true;
+                    code = mc;
+                    codeType = "";
+                    return;
+                }
+            }
+            code = compact.ToUpperInvariant();
+            codeType = "SN";
+        }
+
+        private static bool IsSameRouterCode(string a, string b)
+        {
+            return RouterNorm(a).Length > 0 &&
+                   string.Equals(RouterNorm(a), RouterNorm(b), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private ScanFeed ProcessRouterScan(string input, bool fromCamera)
+        {
+            bool isMac;
+            string code, codeType;
+            ExtractRouterScanCode(input, out isMac, out code, out codeType);
+            if (code.Length < 4)
+            {
+                SetStatus("路由器：未识别出 MAC 或第二码，请对准条码重扫", Color.Red);
+                return ScanFeed.Ignored;
+            }
+
+            // 纯 12 位十六进制无法只凭格式区分 MAC/SN：若已经在等 MAC，就按 MAC 收下。
+            if (!isMac && RouterNorm(code).Length == 12 &&
+                !string.IsNullOrWhiteSpace(txtSN.Text) && string.IsNullOrWhiteSpace(txtMAC.Text))
+            {
+                isMac = true;
+                codeType = "";
+            }
+
+            // 查一次；MAC-only 或资料中 SN==MAC 时以入库资料为准。
+            var beforeHit = ShellApp.ExternalDeviceLookup.FindRouter(code, null);
+            if (beforeHit != null && string.Equals(beforeHit.MatchedBy, "MAC", StringComparison.OrdinalIgnoreCase))
+            {
+                isMac = true;
+                if (!string.IsNullOrWhiteSpace(beforeHit.Mac)) code = beforeHit.Mac.Trim();
+                codeType = "";
+            }
+            else if (beforeHit != null && !string.IsNullOrWhiteSpace(beforeHit.RouterCode))
+            {
+                code = beforeHit.RouterCode.Trim();
+                codeType = string.IsNullOrWhiteSpace(beforeHit.RouterCodeType) ? "SN" : beforeHit.RouterCodeType.Trim();
+            }
+
+            string curSn = (txtSN.Text ?? "").Trim();
+            string curMac = (txtMAC.Text ?? "").Trim();
+            if (curSn.Length > 0 && curMac.Length > 0 &&
+                !(isMac ? IsSameRouterCode(curMac, code) : IsSameRouterCode(curSn, code)))
+            {
+                ClearDeviceValuesForNewRead();
+                curSn = ""; curMac = "";
+            }
+
+            if (isMac)
+            {
+                if (curSn.Length > 0 && curMac.Length > 0 && !IsSameRouterCode(curMac, code))
+                {
+                    ClearDeviceValuesForNewRead();
+                }
+                txtMAC.Text = code;
+                _macDirty = true;
+            }
+            else
+            {
+                if (curSn.Length > 0 && curMac.Length > 0 && !IsSameRouterCode(curSn, code))
+                {
+                    ClearDeviceValuesForNewRead();
+                }
+                txtSN.Text = code;
+                if (!string.IsNullOrWhiteSpace(codeType)) _routerCodeType = codeType;
+            }
+
+            bool changed;
+            var hit = FillRouterFromExternalTables(true, fromCamera, out changed);
+            if (hit != null)
+            {
+                if (string.IsNullOrEmpty(ValidateForPrint()))
+                {
+                    ShellApp.AppLog.Write("路由器", "已录入：型号=" + (txtModel.Text ?? "").Trim()
+                        + "，类型=路由器，MAC=" + (txtMAC.Text ?? "").Trim()
+                        + "，第二码=" + (string.IsNullOrWhiteSpace(txtSN.Text) ? "（无）" : txtSN.Text.Trim()));
+                    SetStatus("路由器已录入：" + (txtModel.Text ?? "").Trim(), Color.SeaGreen);
+                    _scanState = ScanState.AwaitRouter;
+                    if (!fromCamera && txtScan != null) txtScan.Focus();
+                    return ScanFeed.Completed;
+                }
+                if (string.IsNullOrWhiteSpace(txtMAC.Text))
+                {
+                    SetStatus("路由器已匹配入库资料，但资料里没有 MAC；请继续扫描 MAC 条码…", Color.DarkOrange);
+                    _scanState = ScanState.AwaitMAC;
+                    if (!fromCamera && txtScan != null) txtScan.Focus();
+                    return ScanFeed.Partial;
+                }
+                if (string.IsNullOrWhiteSpace(txtModel.Text))
+                {
+                    SetStatus("路由器入库资料缺少型号，请补充入库资料或手工填写型号", Color.DarkOrange);
+                    _scanState = ScanState.AwaitRouter;
+                    if (!fromCamera && txtScan != null) txtScan.Focus();
+                    return ScanFeed.Partial;
+                }
+            }
+            else
+            {
+                // 强制录入只影响装箱页；标签打印仍不猜型号。
+                if (isMac) _scanState = ScanState.AwaitRouter;
+                else _scanState = ScanState.AwaitMAC;
+                if (!fromCamera && txtScan != null) txtScan.Focus();
+                return ScanFeed.Partial;
+            }
+            if (!fromCamera && txtScan != null) txtScan.Focus();
+            _scanState = ScanState.AwaitRouter;
+            return ScanFeed.Completed;
+        }
+
         private ScanFeed ProcessScanTextCore(string input, bool fromCamera)
         {
             if (input == null) return ScanFeed.Ignored;
@@ -5179,6 +5590,7 @@ namespace LabelPrinterApp
             BeginDeviceReadTransaction();
 
             if (_deviceKindStb) return ProcessStbScan(s, fromCamera);
+            if (_deviceKindRouter) return ProcessRouterScan(s, fromCamera);
 
             // 不管当前在等什么：只要扫进来的是“设备二维码”，就按二维码处理。
             // 这样摄像头只读到条码、二维码读不清时，可以用扫码枪补扫二维码把这一台补齐。
@@ -5366,6 +5778,12 @@ namespace LabelPrinterApp
             get
             {
                 if (_deviceKindStb) return _scanState == ScanState.AwaitSTBID ? "等待STBID" : "等待MAC";
+                if (_deviceKindRouter)
+                {
+                    if (string.IsNullOrWhiteSpace(txtMAC.Text) && string.IsNullOrWhiteSpace(txtSN.Text)) return "等待MAC或第二码";
+                    if (string.IsNullOrWhiteSpace(txtMAC.Text)) return "等待MAC";
+                    return string.IsNullOrWhiteSpace(txtSN.Text) ? "等待第二码" : "等待打印";
+                }
                 if (_fixedModel) return _scanState == ScanState.AwaitSN ? "等待SN" : "等待MAC";
                 return _scanState == ScanState.AwaitQR ? "等待二维码" : "等待MAC";
             }
@@ -5396,7 +5814,8 @@ namespace LabelPrinterApp
                 // 如果 SN/MAC 都已扫到、只是缺型号/类型，这次打印被拦下：
                 // 保留输入框方便补填，但扫描状态回到“等第一段”，下一台即使没有二维码
                 // 也会按新 SN 开始，不会被当成上一台的 MAC。
-                if (_deviceKindStb || (!string.IsNullOrWhiteSpace(txtSN.Text) && !string.IsNullOrWhiteSpace(txtMAC.Text)))
+                if (_deviceKindStb || _deviceKindRouter ||
+                    (!string.IsNullOrWhiteSpace(txtSN.Text) && !string.IsNullOrWhiteSpace(txtMAC.Text)))
                     ResetScanStateForMode();
                 Notify(verr, Color.Red, true);
                 return;
@@ -5473,7 +5892,7 @@ namespace LabelPrinterApp
 
         private bool ReconcileOnuPairWithLookup(DeviceRecord rec)
         {
-            if (rec == null || IsStbRecord(rec)) return true;
+            if (rec == null || IsStbRecord(rec) || IsRouterRecord(rec)) return true;
             string sn = (rec.SN ?? "").Trim().ToUpperInvariant();
             string mac = QRParser.NormalizeMac(rec.MAC ?? "") ?? "";
             if (sn.Length == 0 || mac.Length == 0) return true;
@@ -5526,16 +5945,23 @@ namespace LabelPrinterApp
                 string mac = (rec.MAC ?? "").Trim();
                 if (sn.Length == 0 && mac.Length == 0) return false;
                 bool stb = IsStbRecord(rec);
+                bool router = IsRouterRecord(rec);
                 DeviceRecord old = null;
                 foreach (var r in _records)
                 {
-                    bool hit = stb
+                    bool hit = router
+                        ? (IsRouterRecord(r)
+                           && ((mac.Length > 0 && !string.IsNullOrEmpty(r.MAC)
+                                && string.Equals(r.MAC.Trim(), mac, StringComparison.OrdinalIgnoreCase))
+                               || (sn.Length > 0 && !string.IsNullOrEmpty(r.SN)
+                                && string.Equals(r.SN.Trim(), sn, StringComparison.OrdinalIgnoreCase))))
+                        : (stb
                         ? (IsStbRecord(r) && mac.Length > 0 && !string.IsNullOrEmpty(r.MAC)
                            && string.Equals(r.MAC.Trim(), mac, StringComparison.OrdinalIgnoreCase))
                         : ((sn.Length > 0 && !string.IsNullOrEmpty(r.SN)
                             && string.Equals(r.SN.Trim(), sn, StringComparison.OrdinalIgnoreCase))
                            || (mac.Length > 0 && !string.IsNullOrEmpty(r.MAC)
-                               && string.Equals(r.MAC.Trim(), mac, StringComparison.OrdinalIgnoreCase)));
+                               && string.Equals(r.MAC.Trim(), mac, StringComparison.OrdinalIgnoreCase))));
                     if (hit) { old = r; break; }
                 }
                 if (old == null) return false;                 // 历史里没有 → 正常录入
@@ -5557,7 +5983,8 @@ namespace LabelPrinterApp
                 string msg = "重复录入！这台设备之前已经录入过了，本次不会打印、也不会保存。\n\n"
                     + "型号：" + (string.IsNullOrEmpty(old.Model) ? "-" : old.Model) + "\n"
                     + "类型：" + (string.IsNullOrEmpty(old.Type) ? "-" : old.Type) + "\n"
-                    + "SN：" + (string.IsNullOrEmpty(old.SN) ? "-" : old.SN) + "\n"
+                    + (IsRouterRecord(old) && !string.IsNullOrWhiteSpace(old.CodeType) ? old.CodeType : "SN")
+                    + "：" + (string.IsNullOrEmpty(old.SN) ? "-" : old.SN) + "\n"
                     + "STBID：" + (string.IsNullOrEmpty(old.STBID) ? "-" : old.STBID) + "\n"
                     + "MAC：" + (string.IsNullOrEmpty(old.MAC) ? "-" : old.MAC) + "\n"
                     + "上次录入：" + old.Time.ToString("yyyy-MM-dd HH:mm:ss") + "\n\n"
@@ -6183,6 +6610,18 @@ namespace LabelPrinterApp
 
         private string ValidateForPrint()
         {
+            if (_deviceKindRouter)
+            {
+                if (string.IsNullOrWhiteSpace(txtModel.Text))
+                    return "路由器型号为空：请确认入库/检测中能找到这个 MAC 或第二码。";
+                if (string.IsNullOrWhiteSpace(txtType.Text))
+                    return "路由器类型为空，无法打印。";
+                if (string.IsNullOrWhiteSpace(txtMAC.Text))
+                    return "路由器 MAC 为空，无法打印，请先扫描 MAC 条码。";
+                if (chkSN != null && chkSN.Checked && string.IsNullOrWhiteSpace(txtSN.Text))
+                    return "这台路由器入库资料没有第二码，请取消勾选「第二码（条码＋文字）」后再打印。";
+                return null;
+            }
             if (_deviceKindStb)
             {
                 if (string.IsNullOrWhiteSpace(txtModel.Text))
@@ -6317,6 +6756,9 @@ namespace LabelPrinterApp
                 SN = txtSN.Text.Trim(),
                 MAC = txtMAC.Text.Trim(),
                 STBID = txtSTBID == null ? "" : txtSTBID.Text.Trim(),
+                DeviceKind = _deviceKindStb ? "STB" : (_deviceKindRouter ? "ROUTER" : "ONU"),
+                CodeType = _deviceKindRouter ? (string.IsNullOrWhiteSpace(_routerCodeType) ? "SN" : _routerCodeType.Trim())
+                           : (_deviceKindStb ? "STBID" : "SN"),
                 RawQR = _lastRawQR
             };
         }
@@ -6335,6 +6777,8 @@ namespace LabelPrinterApp
                 SN = r.SN,
                 MAC = r.MAC,
                 STBID = r.STBID,
+                DeviceKind = r.DeviceKind,
+                CodeType = r.CodeType,
                 RawQR = r.RawQR,
                 PrintTime = r.PrintTime
             };
@@ -6351,11 +6795,37 @@ namespace LabelPrinterApp
 
         private bool AddRecord(DeviceRecord rec)
         {
-            bool dup = IsStbRecord(rec)
+            if (rec != null)
+            {
+                if (rec.IsRouterKind)
+                {
+                    rec.DeviceKind = "ROUTER";
+                    if (string.IsNullOrWhiteSpace(rec.Type)) rec.Type = "路由器";
+                    if (string.IsNullOrWhiteSpace(rec.CodeType)) rec.CodeType = "SN";
+                }
+                else if (IsStbRecord(rec))
+                {
+                    rec.DeviceKind = "STB";
+                    rec.CodeType = "STBID";
+                }
+                else
+                {
+                    rec.DeviceKind = "ONU";
+                    if (string.IsNullOrWhiteSpace(rec.CodeType)) rec.CodeType = "SN";
+                }
+            }
+            bool dup = IsRouterRecord(rec)
+                ? ((!string.IsNullOrEmpty(rec.MAC) &&
+                    _records.Any(r => IsRouterRecord(r) &&
+                        string.Equals((r.MAC ?? "").Trim(), (rec.MAC ?? "").Trim(), StringComparison.OrdinalIgnoreCase)))
+                   || (!string.IsNullOrEmpty(rec.SN) &&
+                    _records.Any(r => IsRouterRecord(r) &&
+                        string.Equals((r.SN ?? "").Trim(), (rec.SN ?? "").Trim(), StringComparison.OrdinalIgnoreCase))))
+                : (IsStbRecord(rec)
                 ? (!string.IsNullOrEmpty(rec.MAC) &&
                    _records.Any(r => IsStbRecord(r) && string.Equals(r.MAC ?? "", rec.MAC, StringComparison.OrdinalIgnoreCase)))
                 : (!string.IsNullOrEmpty(rec.SN) && !string.IsNullOrEmpty(rec.MAC) &&
-                   _records.Any(r => r.SN == rec.SN && r.MAC == rec.MAC));
+                   _records.Any(r => r.SN == rec.SN && r.MAC == rec.MAC)));
             _records.Insert(0, rec);
             _newKeys.Add(RecKey(rec));
             RefreshModelTypeChoices();   // 刚保存的型号/类型立即进入固定型号下拉
@@ -6619,6 +7089,13 @@ namespace LabelPrinterApp
                     txtModel.Text = "";
                     txtType.Text = "机顶盒";
                 }
+                else if (_deviceKindRouter)
+                {
+                    txtModel.Text = "";
+                    txtType.Text = "路由器";
+                    _routerCodeType = "SN";
+                    if (chkSN != null) chkSN.Checked = true;
+                }
                 else if (!_fixedModel && !keepModelType)
                 {
                     txtModel.Text = "";
@@ -6629,12 +7106,14 @@ namespace LabelPrinterApp
                 txtMAC.Text = "";
                 ResetScanStateForMode();
                 SetStatus(_deviceKindStb
-                    ? "机顶盒模式：请扫描下一台的 STBID…"
+                    ? "机顶盒模式：请扫描下一台的 STBID 或 MAC…"
+                    : (_deviceKindRouter
+                        ? "路由器模式：请扫描下一台的 MAC 或第二码…"
                     : (_fixedModel
                         ? "请扫描 SN 条码…"
                         : (keepModelType
                             ? "型号/类型已保留，请扫描下一台设备二维码或 SN…"
-                            : "请扫描设备二维码…")),
+                            : "请扫描设备二维码…"))),
                     Color.DodgerBlue);
             }
             finally { EndFieldEventScope(); }
@@ -6666,6 +7145,8 @@ namespace LabelPrinterApp
                 sb.AppendLine("sn=" + (rec.SN ?? ""));
                 sb.AppendLine("mac=" + (rec.MAC ?? ""));
                 sb.AppendLine("stbid=" + (rec.STBID ?? ""));
+                sb.AppendLine("devicekind=" + (rec.DeviceKind ?? ""));
+                sb.AppendLine("codetype=" + (rec.CodeType ?? ""));
                 sb.AppendLine("rawqr=" + (rec.RawQR ?? ""));
                 File.WriteAllText(LastPrintPath, sb.ToString(), new UTF8Encoding(true));
             }
@@ -6692,6 +7173,8 @@ namespace LabelPrinterApp
                 string model, type, stbid, rawqr;
                 d.TryGetValue("model", out model); d.TryGetValue("type", out type);
                 d.TryGetValue("stbid", out stbid); d.TryGetValue("rawqr", out rawqr);
+                string deviceKind, codeType;
+                d.TryGetValue("devicekind", out deviceKind); d.TryGetValue("codetype", out codeType);
                 // 只把"上次打印的那一台"恢复到预览里；输入框留空，方便直接扫下一台
                 var keep = new DeviceRecord();
                 keep.Time = DateTime.Now;
@@ -6700,6 +7183,8 @@ namespace LabelPrinterApp
                 keep.SN = sn ?? "";
                 keep.MAC = mac ?? "";
                 keep.STBID = stbid ?? "";
+                keep.DeviceKind = deviceKind ?? "";
+                keep.CodeType = codeType ?? "";
                 keep.RawQR = rawqr ?? "";
                 _previewKeep = keep;
                 _macDirty = false;
@@ -6711,17 +7196,19 @@ namespace LabelPrinterApp
             catch { return false; }
         }
 
-        private void SetDeviceKind(bool stb)
+        private void SetDeviceKind(int kindIndex)
         {
             if (_suppressDeviceKindChange) return;
-            _deviceKindStb = stb;
+            kindIndex = Math.Max(0, Math.Min(2, kindIndex));
+            _deviceInputKind = kindIndex == 1 ? InputDeviceKind.Stb
+                             : (kindIndex == 2 ? InputDeviceKind.Router : InputDeviceKind.Onu);
             StopExternalLookupDelay();
             _pendingSnNoModel = false;
             _lastRawQR = "";
             _macDirty = false;
             try
             {
-                if (stb)
+                if (_deviceKindStb)
                 {
                     _fixedModel = false;
                     if (_cmbMode != null)
@@ -6745,11 +7232,43 @@ namespace LabelPrinterApp
                     if (chkModel != null) { chkModel.Checked = true; chkModel.Enabled = false; }
                     if (chkType != null) { chkType.Checked = true; chkType.Enabled = false; }
                     if (chkMAC != null) { chkMAC.Checked = true; chkMAC.Enabled = false; }
+                    if (chkSN != null) chkSN.Text = "SN（条码＋文字）";
                     if (chkLockModelType != null) chkLockModelType.Enabled = false;
                     _scanState = ScanState.AwaitSTBID;
                     lblStep.Text = "第 1 步：扫描 STBID\n第 2 步：扫描 MAC 条码";
                     SetStatus("机顶盒模式：请先扫描 STBID…（型号从入库/检测匹配）", Color.DodgerBlue);
                     ShellApp.AppLog.Write("识别", "切换录入类型：机顶盒（STBID + MAC）");
+                }
+                else if (_deviceKindRouter)
+                {
+                    _fixedModel = false;
+                    if (_cmbMode != null)
+                    {
+                        if (_cmbMode.SelectedIndex >= 0 && _cmbMode.SelectedIndex <= 1)
+                            _onuModeIndex = _cmbMode.SelectedIndex;
+                        _suppressModeChange = true;
+                        _cmbMode.SelectedIndex = 3;
+                        _suppressModeChange = false;
+                        _cmbMode.Enabled = false;
+                    }
+                    txtModel.Text = "";
+                    txtType.Text = "路由器";
+                    txtSN.Text = "";
+                    txtSTBID.Text = "";
+                    txtMAC.Text = "";
+                    txtSN.Enabled = true;
+                    txtSTBID.Enabled = false;
+                    txtType.Enabled = false;
+                    if (chkSN != null) { chkSN.Checked = true; chkSN.Enabled = true; chkSN.Text = "第二码（条码＋文字）"; }
+                    if (chkModel != null) { chkModel.Checked = true; chkModel.Enabled = false; }
+                    if (chkType != null) { chkType.Checked = true; chkType.Enabled = false; }
+                    if (chkMAC != null) { chkMAC.Checked = true; chkMAC.Enabled = false; }
+                    if (chkLockModelType != null) chkLockModelType.Enabled = false;
+                    _routerCodeType = "SN";
+                    _scanState = ScanState.AwaitRouter;
+                    lblStep.Text = "第 1 步：扫描 MAC 或第二码\n第 2 步：自动从入库/检测补全型号、类型和另一项";
+                    SetStatus("路由器模式：请扫描 MAC 或 SN/CUEI/Serial No.…", Color.DodgerBlue);
+                    ShellApp.AppLog.Write("识别", "切换录入类型：路由器（MAC + 第二码，查入库/检测）");
                 }
                 else
                 {
@@ -6757,6 +7276,7 @@ namespace LabelPrinterApp
                     txtSTBID.Enabled = false;
                     txtSTBID.Text = "";
                     txtType.Enabled = true;
+                    if (chkSN != null) chkSN.Text = "SN（条码＋文字）";
                     if (_cmbMode != null)
                     {
                         _cmbMode.Enabled = true;
@@ -6797,7 +7317,7 @@ namespace LabelPrinterApp
 
         private void SetMode(bool fixedModel)
         {
-            if (_deviceKindStb) return;
+            if (_deviceKindStb || _deviceKindRouter) return;
             _fixedModel = fixedModel;
             ResetScanStateForMode();
             txtSN.Text = "";
